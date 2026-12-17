@@ -58,6 +58,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - name: Normalize Windows ARM64 fixture environment
+        if: matrix.os == 'windows-11-arm'
+        shell: pwsh
+        run: |
+          # These frozen-time fixtures are authored at UTC+8. The ARM64 image
+          # currently uses UTC-7, unlike the existing legs. Windows CRT accepts
+          # this POSIX-style fixed-offset name (the sign is intentionally -8).
+          "TZ=CST-8" >> $env:GITHUB_ENV
+          # Its emulated ImageMagick lacks the SVG/TIFF delegates used by the
+          # optional conversion checks; exercise the suite's no-converter path.
+          "WB_TEST_FORCE_NO_CONVERT=1" >> $env:GITHUB_ENV
       - name: Run every suite
         # The suites are independent processes (own temp dirs, spare ports), so
         # they overlap; each one's full output is kept on disk next to its

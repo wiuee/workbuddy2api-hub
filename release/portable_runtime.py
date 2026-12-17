@@ -106,7 +106,7 @@ DROP_SUFFIXES = (".pdb", ".pyc")
 COMMON_REQUIRED_FILES = (
     "Lib/tempfile.py",
     "python.exe", "pythonw.exe", "python3.dll", "python312.dll",
-    "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt",
+    "vcruntime140.dll", "LICENSE.txt",
     "Lib/os.py", "Lib/io.py", "Lib/ssl.py", "Lib/hashlib.py", "Lib/hmac.py", "Lib/stat.py",
     "Lib/platform.py", "Lib/socket.py", "Lib/socketserver.py",
     "Lib/logging/__init__.py",
@@ -126,9 +126,12 @@ COMMON_REQUIRED_FILES = (
     "DLLs/libffi-8.dll",
 )
 REQUIRED_FILES_BY_ARCH = {
-    "amd64": COMMON_REQUIRED_FILES + (
+    # Preserve the original x64 tuple, including vcruntime140_1's position.
+    "amd64": COMMON_REQUIRED_FILES[:6] + ("vcruntime140_1.dll",) + COMMON_REQUIRED_FILES[6:] + (
         "DLLs/libssl-3-x64.dll", "DLLs/libcrypto-3-x64.dll",
     ),
+    # The pinned ARM64 tar currently carries an x64 vcruntime140_1.dll even
+    # though its native modules do not import it. Exclude that mixed-arch image.
     "arm64": COMMON_REQUIRED_FILES + (
         "DLLs/libssl-3-arm64.dll", "DLLs/libcrypto-3-arm64.dll",
     ),
@@ -151,6 +154,12 @@ FORBIDDEN_PATHS = (
     "Lib/pydoc_data", "DLLs/_tkinter.pyd", "DLLs/tcl86t.dll", "DLLs/tk86t.dll",
     "DLLs/zlib1.dll",
 )
+
+
+def forbidden_paths(arch="amd64"):
+    """Return trim exclusions; ARM64 additionally rejects the x64 CRT DLL."""
+    arch = runtime_spec(arch)["arch"]
+    return FORBIDDEN_PATHS + (("vcruntime140_1.dll",) if arch == "arm64" else ())
 
 
 def sha256(path, chunk=1 << 20):
@@ -186,6 +195,7 @@ def prepare(tarball, dest, expect_sha=_DEFAULT_SHA, arch="amd64"):
     disk. Returns (kept_files, kept_dirs). Passing ``expect_sha=None`` retains
     the explicit checksum bypass used by local experiments.
     """
+    arch = runtime_spec(arch)["arch"]
     if expect_sha is _DEFAULT_SHA:
         expect_sha = runtime_spec(arch)["sha256"]
     got = sha256(tarball)
@@ -203,7 +213,8 @@ def prepare(tarball, dest, expect_sha=_DEFAULT_SHA, arch="amd64"):
             if not name or name == "python":
                 continue
             rel = name[len("python/"):] if name.startswith("python/") else name
-            if not rel or not keep(rel):
+            if (not rel or not keep(rel)
+                    or (arch == "arm64" and rel == "vcruntime140_1.dll")):
                 continue
             target = os.path.join(dest, *rel.split("/"))
             if member.isdir():
@@ -228,7 +239,7 @@ def verify(root, arch="amd64"):
     for rel in required:
         if not os.path.isfile(os.path.join(root, *rel.split("/"))):
             problems.append("缺少 %s" % rel)
-    for rel in FORBIDDEN_PATHS:
+    for rel in forbidden_paths(arch):
         if os.path.exists(os.path.join(root, *rel.split("/"))):
             problems.append("不该出现 %s（已发布的精简运行时里没有它）" % rel)
     bridge = os.path.join(root, "Lib", "yaml")
@@ -309,7 +320,7 @@ def main(argv=None):
               % (args.dest, files, dirs, RUNTIME_VERSION, args.arch))
         verify(args.dest, arch=args.arch)
         print("runtime: 契约检查通过（%d 个必需文件都在，%d 个已裁项都没回来）"
-              % (len(required_files(args.arch)), len(FORBIDDEN_PATHS)))
+              % (len(required_files(args.arch)), len(forbidden_paths(args.arch))))
         return 0
 
     if args.cmd == "verify":

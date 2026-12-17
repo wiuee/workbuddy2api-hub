@@ -488,9 +488,18 @@ class RuntimeTrimTests(unittest.TestCase):
         self.assertIn("DLLs/libssl-3-arm64.dll", required)
         self.assertIn("DLLs/libcrypto-3-arm64.dll", required)
         self.assertNotIn("DLLs/libssl-3-x64.dll", required)
+        self.assertNotIn("vcruntime140_1.dll", required)
+        self.assertIn("vcruntime140_1.dll", portable_runtime.required_files("amd64"))
+        self.assertIn("vcruntime140_1.dll", portable_runtime.forbidden_paths("arm64"))
+        self.assertNotIn("vcruntime140_1.dll", portable_runtime.forbidden_paths("amd64"))
         with tempfile.TemporaryDirectory(prefix="relrt-arm64-") as directory:
             make_runtime(directory, arch="arm64")
             portable_runtime.verify(directory, arch="arm64")
+            with open(os.path.join(directory, "vcruntime140_1.dll"), "wb") as fh:
+                fh.write(b"mixed-architecture fixture")
+            with self.assertRaises(SystemExit):
+                portable_runtime.verify(directory, arch="arm64")
+            os.remove(os.path.join(directory, "vcruntime140_1.dll"))
             with self.assertRaises(SystemExit):
                 portable_runtime.verify(directory, arch="amd64")
 
