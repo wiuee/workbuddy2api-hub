@@ -37,7 +37,7 @@ This project is for protocol research and personal use only. Prefer the official
 ## 核心特性
 
 - **标准 API 兼容**：将 WorkBuddy（国际版/国内版）、CodeArts 与商汤小浣熊（Raccoon）封装为标准 OpenAI 格式（Chat Completions / Responses），无缝支持 Codex、Claude Code、NextChat 等各类客户端。
-- **开箱即用与多端部署**：便携版免装环境（Windows 自带精简运行时），支持 Docker、NAS（群晖/飞牛）一键部署及 OpenWrt 路由器固件。
+- **开箱即用与多端部署**：便携版免装环境（Windows x64 / ARM64 自带对应架构的精简 Python 与 Go 组件），支持 Docker、NAS（群晖/飞牛）一键部署及 OpenWrt 路由器固件。
 - **多账号池与出口隔离**：支持浏览器 OAuth 快速导入、每账号独立出口代理槽绑定、设备指纹隔离、自动故障转移与配额轮转。
 - **自动化福利与签到**：内置国内版成长任务、星巴克 / 记者节运营活动、小程序任务、加油站签到与猫猫旅行，支持国际版每日活跃会话、国际版每日签到（默认开启，可在任务页关闭，升级时保留已关闭的设置）、CodeArts 与小浣熊自动签到；手机 App 对话、公众号关注与公益捐赠等必须真实完成的任务只提示、不伪造。
 - **可视化管理看板**：提供 Web 仪表盘，支持实时请求日志、Token/积分透视、多 API Key 权限分发（模型/账号白名单）与额度护栏。
@@ -140,7 +140,7 @@ This project is for protocol research and personal use only. Prefer the official
 
 自动选择 Go 时，若可执行文件缺失或无法执行，且鉴权和账本检查允许，可回退 Python。配置校验失败、备份失败或存在未决结算时可能阻止启动。切勿删除账本来绕过检查。
 
-- **Windows**：双击 `start-wb-proxy.bat`（静默后台运行 + 独立日志窗口）；如需前台控制台窗口，双击 `start-wb-proxy-visible.bat`。
+- **Windows**：双击 `start-wb-proxy.bat`（静默后台运行 + 独立日志窗口）；如需前台控制台窗口，双击 `start-wb-proxy-visible.bat`。发布页分别提供 x64 与 ARM64 原生包：ARM64 设备请下载文件名含 `windows-arm64` 的便携版或整理版，内含原生 CPython 3.12、Go 网关、Go/uTLS 桥与 `WorkBuddy2API.exe`（整理版）；在线更新会保持当前架构。
 - **macOS / Linux**：双击 `start-wb-proxy.command` 或在终端执行 `./start-wb-proxy.sh [端口]`（默认 8788，需要 Python 3.9+）。
 - **局域网共享模式**：运行 `start-wb-proxy-lan.bat`（Windows）或 `./start-wb-proxy-lan.sh`（macOS/Linux），首次启动将自动生成高强度 API Key 并在控制台打印。
 - 启动后访问：
@@ -420,11 +420,15 @@ python -X utf8 tests/run_all.py realm      # 只跑名字里含 realm 的
 - 386 个套件：291 个 Python + 95 个 JS；JS 需要 PATH 上有 `node`，缺失时会跳过并提示。
 - `tests/_mobile_check.py` 是独立的 Playwright 手机/桌面布局检查器（需自行安装 Playwright），按需手动运行，不在上面的套件集里。
 - `tests/_visual_recent.py` 是同一类手动检查器：用合成 fixture 起一份 1480 宽的「请求列表」，验证失败徽章点开的详情弹窗、四个过滤下拉真的把参数发到 `/usage/recent`，并把列表 / 弹窗 / 筛选条截图写到系统临时目录的 `wb-visual-recent/`。
-- CI（`.github/workflows/tests.yml`）跑同一条命令：Ubuntu 上 python 3.9 与 3.12（3.9 是本项目声称的最低版本），Windows 上 python 3.12；推送 `v*` tag 时额外断言 **tag == 源码版本**（`-ci` 演练 tag 豁免）。
+- CI（`.github/workflows/tests.yml`）跑同一条命令：Ubuntu 上 Python 3.9 与 3.12（3.9 是本项目声称的最低版本），Windows x64 与 ARM64 上 Python 3.12；另有原生 Windows ARM64 Go 测试。推送 `v*` tag 时额外断言 **tag == 源码版本**（`-ci` 演练 tag 豁免）。
 
 ---
 
 ## 七、版本更新记录 (Changelog)
+
+### Unreleased
+
+- 新增 Windows ARM64 原生适配：提供独立 CPython 3.12 ARM64 便携包与整理版，内置同架构 Go 网关和 Go/uTLS 桥；CI 增加原生 ARM64 Python / Go 验证，在线更新按当前架构选择资产并阻止混装。
 
 本版更新与完整历史版本请查阅 [**docs/CHANGELOG.md**](https://github.com/niyouqianma/workbuddy2api-hub/blob/main/docs/CHANGELOG.md)。
 

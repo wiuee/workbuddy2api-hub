@@ -28,12 +28,22 @@ Recommended repository-local names:
 
 ```text
 bin/wb-tls-bridge-windows-amd64.exe
+bin/wb-tls-bridge-windows-arm64.exe
 bin/wb-tls-bridge-linux-amd64
 bin/wb-tls-bridge-darwin-arm64
 ```
 
+Cross-compile the native Windows ARM64 bridge without CGO:
+
+```sh
+CGO_ENABLED=0 GOOS=windows GOARCH=arm64 \
+  go build -trimpath -ldflags="-s -w" \
+  -o ../../bin/wb-tls-bridge-windows-arm64.exe .
+```
+
 The Python side also discovers `bin/wb-tls-bridge[.exe]` and
-`tools/wb-tls-bridge/wb-tls-bridge[.exe]`.
+`tools/wb-tls-bridge/wb-tls-bridge[.exe]`. On Windows ARM64, automatic discovery
+selects `bin/wb-tls-bridge-windows-arm64.exe` first.
 
 ## Run
 

@@ -1,14 +1,34 @@
 """Verify a clean Windows ZIP against its source ZIP, then exercise its launcher."""
+from contextlib import contextmanager
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 
+@contextmanager
+def temporary_directory():
+    """Allow Windows' x64-on-ARM64 emulation a short DLL unload delay."""
+    path = tempfile.mkdtemp()
+    try:
+        yield path
+    finally:
+        for attempt in range(50):
+            try:
+                shutil.rmtree(path)
+                break
+            except PermissionError:
+                if sys.platform != "win32" or attempt == 49:
+                    raise
+                time.sleep(0.1)
+
+
 def verify(source, clean):
-    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(source) as old, zipfile.ZipFile(clean) as new:
+    with temporary_directory() as tmp, zipfile.ZipFile(source) as old, zipfile.ZipFile(clean) as new:
         prefix = "WorkBuddy2API/internal/"
         entries = {prefix + path for path in old.namelist()}
         entries.update(("WorkBuddy2API/WorkBuddy2API.exe", "WorkBuddy2API/data/"))

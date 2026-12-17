@@ -119,9 +119,33 @@ def status():
     }
 
 
-def asset_urls(repo, tag, version):
-    """(zip_url, sha_url, zip_name) for one stable release."""
-    name = "workbuddy2api-hub-v%s.zip" % version
+def manifest_runtime_arch(manifest):
+    """Return the portable runtime target; old manifests are Windows x64."""
+    runtime = manifest.get("runtime", {}) if isinstance(manifest, dict) else {}
+    arch = runtime.get("arch", "amd64") if isinstance(runtime, dict) else ""
+    if arch not in ("amd64", "arm64"):
+        raise UpdateError("更新清单包含不支持的 Python 运行时架构")
+    return arch
+
+
+def installed_runtime_arch(package):
+    """Read the current package target before the old process exits."""
+    path = os.path.join(package, MANIFEST_NAME)
+    if not os.path.isfile(path):
+        return "amd64"
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return manifest_runtime_arch(json.load(fh))
+    except (OSError, ValueError, TypeError) as exc:
+        raise UpdateError("无法读取当前更新清单的运行时架构: %s" % exc)
+
+
+def asset_urls(repo, tag, version, arch="amd64"):
+    """(zip_url, sha_url, zip_name) for the matching native Windows release."""
+    if arch not in ("amd64", "arm64"):
+        raise UpdateError("不支持的 Python 运行时架构: %s" % arch)
+    name = ("workbuddy2api-hub-windows-arm64-v%s.zip" % version if arch == "arm64"
+            else "workbuddy2api-hub-v%s.zip" % version)
     base = "https://github.com/%s/releases/download/%s" % (repo, tag)
     return base + "/" + name, base + "/SHA256SUMS", name
 
@@ -1035,11 +1059,14 @@ def run_update(root, package, tag, version, port, lan, pid, repo,
         start_service_fn = start_service
     state = {"applied": False, "stopped": False, "backup": None,
              "saved": [], "absent": []}
+    current_arch = "amd64"
 
     def mark(name, message=""):
         _write_status(name, version, message, path=status_file)
 
     try:
+        if profile is None:
+            current_arch = installed_runtime_arch(package)
         mark("downloading", "正在下载 %s" % tag)
         updates = os.path.join(root, UPDATES_DIR, version)
         try:
@@ -1050,7 +1077,8 @@ def run_update(root, package, tag, version, port, lan, pid, repo,
             os.remove(probe)
         except OSError as exc:
             raise UpdateError("应用目录不可写: %s" % exc)
-        zip_url, sha_url, zip_name = asset_urls(repo or REPO_DEFAULT, tag, version)
+        zip_url, sha_url, zip_name = asset_urls(
+            repo or REPO_DEFAULT, tag, version, arch=current_arch)
         zip_path = os.path.join(updates, zip_name)
         sha_path = os.path.join(updates, "SHA256SUMS")
         download(zip_url, zip_path)
@@ -1070,6 +1098,8 @@ def run_update(root, package, tag, version, port, lan, pid, repo,
             raise UpdateError("更新包缺少 root")
         safe_extract(zip_path, stage, root_name)
         manifest = validate_stage(stage, version, root_name)
+        if profile is None and manifest_runtime_arch(manifest) != current_arch:
+            raise UpdateError("更新包 Python 运行时架构与当前安装不一致")
         files = profile_files(manifest, profile)
 
         mark("backing_up", "正在备份程序文件")

@@ -2,12 +2,13 @@
 # -*- coding: utf-8 -*-
 """The portable runtime the release ZIP ships (issue #28).
 
-The existing portable asset is not a source archive: it carries a trimmed
-CPython 3.12 Windows runtime under ``python/``, and the launchers pick that up
-before falling back to a system interpreter (``%HERE%python\\python.exe`` in
-``start-wb-proxy.bat``). The repository cannot rebuild it - it is gitignored
-precisely because it is a build input - so CI fetches it from a pinned
-python-build-standalone release and trims it with the rules below.
+The portable assets are not source archives: they carry a trimmed CPython 3.12
+Windows runtime under ``python/``, and the launchers pick that up before
+falling back to a system interpreter (``%HERE%python\\python.exe`` in
+``start-wb-proxy.bat``). Separate amd64 and arm64 assets use the matching native
+interpreter. The repository cannot rebuild either runtime - they are gitignored
+precisely because they are build inputs - so CI fetches them from pinned
+python-build-standalone release assets and trims them with the rules below.
 
 Those rules are not invented. The ``python/`` tree of the previously shipped
 package is a strict subset of the pinned build, and the sets below are exactly
@@ -16,8 +17,8 @@ root files. ``Lib/multiprocessing`` is part of that difference, and the README
 documents the consequence ("绿色包那份精简 Python 里根本没有这个模块，用它会直接
 报错"), so dropping it is the shipped behaviour rather than an accident.
 
-    python release/runtime.py prepare --tarball <tar.gz> --dest python
-    python release/runtime.py verify  --root python
+    python release/portable_runtime.py prepare --arch arm64 --tarball <tar.gz> --dest python
+    python release/portable_runtime.py verify --arch arm64 --root python
 """
 from __future__ import annotations
 
@@ -30,16 +31,46 @@ import tarfile
 
 # ---- pinned release input -------------------------------------------------
 #
-# A release asset must be reproducible from the tag alone, so the runtime is a
+# A release asset must be reproducible from the tag alone, so each runtime is a
 # pinned download with a checksum, not "whatever the maintainer had locally".
-# Bumping it means bumping all four constants together; `prepare` refuses a
-# tarball whose sha256 does not match.
+# `prepare` refuses a tarball whose sha256 does not match the selected target.
 RUNTIME_VERSION = "3.12.15"
 RUNTIME_RELEASE = "20261003"
-RUNTIME_ASSET = "cpython-3.12.15+20261003-x86_64-pc-windows-msvc-install_only.tar.gz"
-RUNTIME_SHA256 = "4b6f0beebbb695a0f3ea237b8c3eaa5bd424f47a7bc25b2fbe3a43390c770f08"
-RUNTIME_URL = ("https://github.com/astral-sh/python-build-standalone/releases/download/"
-               "%s/%s" % (RUNTIME_RELEASE, RUNTIME_ASSET))
+RUNTIME_TARGETS = {
+    "amd64": (
+        "x86_64-pc-windows-msvc",
+        "4b6f0beebbb695a0f3ea237b8c3eaa5bd424f47a7bc25b2fbe3a43390c770f08",
+    ),
+    "arm64": (
+        "aarch64-pc-windows-msvc",
+        "2de96a340fecdabe215094345ed3aea1b473e858bd098360f2253299e18f24d2",
+    ),
+}
+
+
+def runtime_spec(arch="amd64"):
+    """Return the pinned CPython input for one Windows architecture."""
+    arch = str(arch or "amd64").strip().lower()
+    if arch not in RUNTIME_TARGETS:
+        raise ValueError("unsupported Windows runtime architecture: %s" % arch)
+    triple, digest = RUNTIME_TARGETS[arch]
+    asset = "cpython-%s+%s-%s-install_only.tar.gz" % (
+        RUNTIME_VERSION, RUNTIME_RELEASE, triple)
+    return {
+        "arch": arch,
+        "python": RUNTIME_VERSION,
+        "asset": asset,
+        "url": ("https://github.com/astral-sh/python-build-standalone/releases/download/"
+                "%s/%s" % (RUNTIME_RELEASE, asset)),
+        "sha256": digest,
+    }
+
+
+# Backwards-compatible aliases for the original Windows x64 package.
+_DEFAULT_RUNTIME = runtime_spec()
+RUNTIME_ASSET = _DEFAULT_RUNTIME["asset"]
+RUNTIME_SHA256 = _DEFAULT_RUNTIME["sha256"]
+RUNTIME_URL = _DEFAULT_RUNTIME["url"]
 
 # ---- trim rules -----------------------------------------------------------
 
@@ -72,7 +103,7 @@ DROP_SUFFIXES = (".pdb", ".pyc")
 # The launchers look for python/python.exe, and the gateway imports these
 # modules (ast-walked from wb_*.py) - so the trim may not take any of them,
 # and their extension modules have to survive with them.
-REQUIRED_FILES = (
+COMMON_REQUIRED_FILES = (
     "Lib/tempfile.py",
     "python.exe", "pythonw.exe", "python3.dll", "python312.dll",
     "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt",
@@ -92,8 +123,25 @@ REQUIRED_FILES = (
     "DLLs/_socket.pyd", "DLLs/_ssl.pyd", "DLLs/_hashlib.pyd", "DLLs/_ctypes.pyd",
     "DLLs/select.pyd", "DLLs/unicodedata.pyd", "DLLs/_uuid.pyd", "DLLs/_decimal.pyd",
     "DLLs/_sqlite3.pyd",
-    "DLLs/libffi-8.dll", "DLLs/libssl-3-x64.dll", "DLLs/libcrypto-3-x64.dll",
+    "DLLs/libffi-8.dll",
 )
+REQUIRED_FILES_BY_ARCH = {
+    "amd64": COMMON_REQUIRED_FILES + (
+        "DLLs/libssl-3-x64.dll", "DLLs/libcrypto-3-x64.dll",
+    ),
+    "arm64": COMMON_REQUIRED_FILES + (
+        "DLLs/libssl-3-arm64.dll", "DLLs/libcrypto-3-arm64.dll",
+    ),
+}
+# The original constant remains the x64 contract for existing local tooling.
+REQUIRED_FILES = REQUIRED_FILES_BY_ARCH["amd64"]
+
+
+def required_files(arch="amd64"):
+    """Required files, including the architecture-specific OpenSSL DLLs."""
+    runtime_spec(arch)  # validate and normalize before indexing
+    return REQUIRED_FILES_BY_ARCH[str(arch or "amd64").strip().lower()]
+
 
 # Absent from the shipped package, so they must stay absent here too.
 FORBIDDEN_PATHS = (
@@ -128,12 +176,18 @@ def keep(rel):
     return not rel.endswith(DROP_SUFFIXES)
 
 
-def prepare(tarball, dest, expect_sha=RUNTIME_SHA256):
-    """Extract the pinned build into `dest`, dropping what the trim removes.
+_DEFAULT_SHA = object()
+
+
+def prepare(tarball, dest, expect_sha=_DEFAULT_SHA, arch="amd64"):
+    """Extract the selected pinned build, dropping what the trim removes.
 
     Members are filtered while reading, so the dropped ~110 MB never lands on
-    disk. Returns (kept_files, kept_dirs).
+    disk. Returns (kept_files, kept_dirs). Passing ``expect_sha=None`` retains
+    the explicit checksum bypass used by local experiments.
     """
+    if expect_sha is _DEFAULT_SHA:
+        expect_sha = runtime_spec(arch)["sha256"]
     got = sha256(tarball)
     if expect_sha and got != expect_sha:
         raise SystemExit("运行时校验和不符：\n  期望 %s\n  实际 %s\n（%s）"
@@ -167,10 +221,11 @@ def prepare(tarball, dest, expect_sha=RUNTIME_SHA256):
     return files, dirs
 
 
-def verify(root):
-    """Raise SystemExit unless `root` is a runtime the launchers can use."""
+def verify(root, arch="amd64"):
+    """Raise SystemExit unless `root` is the selected native runtime."""
+    required = required_files(arch)
     problems = []
-    for rel in REQUIRED_FILES:
+    for rel in required:
         if not os.path.isfile(os.path.join(root, *rel.split("/"))):
             problems.append("缺少 %s" % rel)
     for rel in FORBIDDEN_PATHS:
@@ -190,7 +245,7 @@ def verify(root):
                            " 等 %d 个" % len(stray) if len(stray) > 5 else ""))
     if problems:
         raise SystemExit("运行时不合格（%s）：\n  - %s" % (root, "\n  - ".join(problems)))
-    return len(REQUIRED_FILES)
+    return len(required)
 
 
 def _utf8_stdio():
@@ -207,13 +262,15 @@ def _utf8_stdio():
             pass
 
 
-def info():
-    """KEY=VALUE lines, so the workflow reads the pin from one place."""
+def info(arch="amd64"):
+    """KEY=VALUE lines, so the workflow reads the selected pin from one place."""
+    spec = runtime_spec(arch)
     return [
-        "RUNTIME_PYTHON=%s" % RUNTIME_VERSION,
-        "RUNTIME_ASSET=%s" % RUNTIME_ASSET,
-        "RUNTIME_URL=%s" % RUNTIME_URL,
-        "RUNTIME_SHA256=%s" % RUNTIME_SHA256,
+        "RUNTIME_ARCH=%s" % spec["arch"],
+        "RUNTIME_PYTHON=%s" % spec["python"],
+        "RUNTIME_ASSET=%s" % spec["asset"],
+        "RUNTIME_URL=%s" % spec["url"],
+        "RUNTIME_SHA256=%s" % spec["sha256"],
     ]
 
 
@@ -223,36 +280,41 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd")
 
-    sub.add_parser("info", help="print the pinned runtime as KEY=VALUE lines")
+    i = sub.add_parser("info", help="print the pinned runtime as KEY=VALUE lines")
+    i.add_argument("--arch", choices=sorted(RUNTIME_TARGETS), default="amd64")
 
     p = sub.add_parser("prepare", help="extract + trim the pinned runtime")
     p.add_argument("--tarball", required=True)
     p.add_argument("--dest", required=True)
-    p.add_argument("--sha256", default=RUNTIME_SHA256,
-                   help="expected checksum ('' to skip, for local experiments)")
+    p.add_argument("--arch", choices=sorted(RUNTIME_TARGETS), default="amd64")
+    p.add_argument("--sha256", default=None,
+                   help="expected checksum (default: selected pin; '' skips for local experiments)")
 
     v = sub.add_parser("verify", help="check a runtime against the launcher contract")
     v.add_argument("--root", required=True)
+    v.add_argument("--arch", choices=sorted(RUNTIME_TARGETS), default="amd64")
 
     args = ap.parse_args(argv)
 
     if args.cmd == "info":
-        for line in info():
+        for line in info(args.arch):
             print(line)
         return 0
 
     if args.cmd == "prepare":
-        files, dirs = prepare(args.tarball, args.dest, args.sha256 or None)
-        print("runtime: %s（%d 个文件 / %d 个目录，Python %s）"
-              % (args.dest, files, dirs, RUNTIME_VERSION))
-        verify(args.dest)
+        spec = runtime_spec(args.arch)
+        expected = spec["sha256"] if args.sha256 is None else (args.sha256 or None)
+        files, dirs = prepare(args.tarball, args.dest, expected, arch=args.arch)
+        print("runtime: %s（%d 个文件 / %d 个目录，Python %s %s）"
+              % (args.dest, files, dirs, RUNTIME_VERSION, args.arch))
+        verify(args.dest, arch=args.arch)
         print("runtime: 契约检查通过（%d 个必需文件都在，%d 个已裁项都没回来）"
-              % (len(REQUIRED_FILES), len(FORBIDDEN_PATHS)))
+              % (len(required_files(args.arch)), len(FORBIDDEN_PATHS)))
         return 0
 
     if args.cmd == "verify":
-        verify(args.root)
-        print("runtime ok: %s" % args.root)
+        verify(args.root, arch=args.arch)
+        print("runtime ok: %s (%s)" % (args.root, args.arch))
         return 0
 
     ap.print_help()

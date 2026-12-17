@@ -343,6 +343,11 @@ class TLSFingerprintTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     pool.tls_fingerprint_mode()
 
+    def test_windows_arm64_selects_the_native_bridge(self):
+        for machine in ("ARM64", "arm64", "aarch64"):
+            with mock.patch.object(pool.platform, "machine", return_value=machine):
+                self.assertEqual(pool._tls_bridge_arch(), "arm64")
+
     def test_node_with_bridge_off_uses_python(self):
         with EnvironmentPatch(
                 WB_TLS_FINGERPRINT="node",

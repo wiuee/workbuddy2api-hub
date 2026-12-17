@@ -55,6 +55,7 @@ DEFAULT_EPOCH = 1700000000
 BRIDGE_PREFIX = "bin/"
 BRIDGE_TARGETS = (
     ("windows", "amd64", ".exe"),
+    ("windows", "arm64", ".exe"),
     ("darwin", "amd64", ""),
     ("darwin", "arm64", ""),
     ("linux", "amd64", ""),
@@ -147,7 +148,8 @@ def bridge_files(directory):
 
 
 def build_portable(version, tag, out_path, source=ROOT, runtime_dir=None,
-                   root=PACKAGE_ROOT, epoch=DEFAULT_EPOCH, bridge_dir=None, gateway_dir=None):
+                   root=PACKAGE_ROOT, epoch=DEFAULT_EPOCH, bridge_dir=None, gateway_dir=None,
+                   runtime_arch="amd64"):
     """Write the portable ZIP and return (path, [managed files]).
 
     `runtime_dir` is the trimmed CPython the launchers look for under
@@ -160,7 +162,11 @@ def build_portable(version, tag, out_path, source=ROOT, runtime_dir=None,
     if not runtime_dir or not os.path.isdir(runtime_dir):
         raise SystemExit("缺少 --runtime：便携包必须带 python/ 运行时"
                          "（先用 release/portable_runtime.py prepare 生成）")
-    portable_runtime.verify(runtime_dir)
+    try:
+        runtime = portable_runtime.runtime_spec(runtime_arch)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    portable_runtime.verify(runtime_dir, arch=runtime["arch"])
 
     files = read_manifest()
     missing = [p for p in files if not os.path.isfile(source_path(source, p))]
@@ -238,8 +244,10 @@ def build_portable(version, tag, out_path, source=ROOT, runtime_dir=None,
         # The runtime is one managed subtree rather than 500 manifest lines.
         "runtime": {
             "prefix": "python/",
-            "python": portable_runtime.RUNTIME_VERSION,
-            "source": portable_runtime.RUNTIME_URL,
+            "python": runtime["python"],
+            "arch": runtime["arch"],
+            "source": runtime["url"],
+            "sha256": runtime["sha256"],
             "files": runtime_files,
         },
         "protected": PROTECTED,
@@ -295,15 +303,21 @@ def download_block(version, zip_name, ipk_name, apk_name):
         "## 下载说明",
         "",
         "- `WorkBuddy2API-windows-x64-v%s.zip`" % version,
-        "  - Windows x64 整理版，解压后运行 WorkBuddy2API.exe，自带 Python 运行时。",
+        "  - Windows x64 整理版，解压后运行 WorkBuddy2API.exe，自带原生 Python 与 Go 组件。",
+        "",
+        "- `WorkBuddy2API-windows-arm64-v%s.zip`" % version,
+        "  - Windows ARM64 整理版，解压后运行 WorkBuddy2API.exe，自带原生 Python 与 Go 组件。",
         "",
         "- `%s`" % zip_name,
         "  - 通用便携版（Python 源码 + 看板 + 启动脚本）",
-        "  - Windows / macOS / Linux",
-        "  - Windows x64 自带运行时，macOS / Linux 需要 Python 3.9+",
-        "  - 内置 Windows amd64、macOS 与 Linux amd64 / arm64 的 Go/uTLS bridge",
+        "  - Windows x64 自带原生运行时；macOS / Linux 需要 Python 3.9+",
+        "  - 内置 Windows amd64 / arm64、macOS 与 Linux amd64 / arm64 的 Go 网关与 Go/uTLS bridge",
         "  - 未设置 TLS 模式时默认 auto；桥不可用时自动回退 Python，无需安装 Go",
         "  - 解压后使用对应平台的启动脚本",
+        "",
+        "- `workbuddy2api-hub-windows-arm64-v%s.zip`" % version,
+        "  - Windows ARM64 原生便携版，自带 ARM64 Python、Go 网关与 Go/uTLS bridge",
+        "  - 解压后运行 start-wb-proxy.bat；面板在线更新会继续选择 ARM64 资产",
         "",
         "- `%s`" % ipk_name,
         "  - OpenWrt 的 opkg 系安装包",
@@ -399,11 +413,13 @@ def main(argv=None):
     p.add_argument("--source", default=ROOT)
     p.add_argument("--runtime", required=True,
                    help="trimmed CPython tree (release/portable_runtime.py prepare)")
+    p.add_argument("--runtime-arch", choices=sorted(portable_runtime.RUNTIME_TARGETS),
+                   default="amd64", help="native Windows runtime architecture")
     p.add_argument("--root", default=PACKAGE_ROOT,
                    help="folder every packaged file lives under (default %s)" % PACKAGE_ROOT)
     p.add_argument("--gateway-dir", help="directory with cross-built wb-gateway binaries")
     p.add_argument("--bridge-dir", default=None,
-                   help="directory with all five wb-tls-bridge-<goos>-<goarch> binaries")
+                   help="directory with all six wb-tls-bridge-<goos>-<goarch> binaries")
     p.add_argument("--epoch", type=int, default=int(os.environ.get("SOURCE_DATE_EPOCH", DEFAULT_EPOCH)))
 
     c = sub.add_parser("checksums", help="write SHA256SUMS")
@@ -429,10 +445,11 @@ def main(argv=None):
         path, files = build_portable(args.version, args.tag, args.out,
                                      source=args.source, runtime_dir=args.runtime,
                                      root=args.root, epoch=args.epoch,
-                                     bridge_dir=args.bridge_dir, gateway_dir=args.gateway_dir)
+                                     bridge_dir=args.bridge_dir, gateway_dir=args.gateway_dir,
+                                     runtime_arch=args.runtime_arch)
         bridge_count = sum(1 for name in files if name in BRIDGE_FILES)
-        print("portable: %s（%d 个受管文件 + python/ 运行时 %s + %d 个 bridge + %s）"
-              % (path, len(files), portable_runtime.RUNTIME_VERSION,
+        print("portable: %s（%d 个受管文件 + python/ 运行时 %s %s + %d 个 bridge + %s）"
+              % (path, len(files), portable_runtime.RUNTIME_VERSION, args.runtime_arch,
                  bridge_count, MANIFEST_NAME))
         print("sha256  : %s" % sha256(path))
         return 0

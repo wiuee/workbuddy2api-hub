@@ -48,6 +48,7 @@ EXPECTED_LEGS = (
     "ubuntu-24.04 / python 3.9",
     "ubuntu-latest / python 3.12",
     "windows-latest / python 3.12",
+    "windows-11-arm / python 3.12",
 )
 
 
@@ -56,9 +57,9 @@ def read(*parts):
         return fh.read()
 
 
-def make_runtime(directory, extra=()):
-    """A stand-in runtime that satisfies portable_runtime.verify()."""
-    for rel in list(portable_runtime.REQUIRED_FILES) + list(extra):
+def make_runtime(directory, extra=(), arch="amd64"):
+    """A stand-in runtime that satisfies the selected architecture contract."""
+    for rel in list(portable_runtime.required_files(arch)) + list(extra):
         path = os.path.join(directory, *rel.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as fh:
@@ -477,6 +478,22 @@ class RuntimeTrimTests(unittest.TestCase):
                     "DLLs/_ctypes.pyd", "DLLs/libffi-8.dll"):
             self.assertTrue(portable_runtime.keep(rel), "%s 不能被裁掉" % rel)
 
+    def test_arm64_runtime_has_its_own_pin_and_native_openssl(self):
+        spec = portable_runtime.runtime_spec("arm64")
+        self.assertIn("aarch64-pc-windows-msvc", spec["asset"])
+        self.assertEqual(spec["sha256"],
+                         "2de96a340fecdabe215094345ed3aea1b473e858bd098360f2253299e18f24d2")
+        self.assertIn("RUNTIME_ARCH=arm64", portable_runtime.info("arm64"))
+        required = portable_runtime.required_files("arm64")
+        self.assertIn("DLLs/libssl-3-arm64.dll", required)
+        self.assertIn("DLLs/libcrypto-3-arm64.dll", required)
+        self.assertNotIn("DLLs/libssl-3-x64.dll", required)
+        with tempfile.TemporaryDirectory(prefix="relrt-arm64-") as directory:
+            make_runtime(directory, arch="arm64")
+            portable_runtime.verify(directory, arch="arm64")
+            with self.assertRaises(SystemExit):
+                portable_runtime.verify(directory, arch="amd64")
+
     def test_verify_rejects_a_runtime_that_cannot_start_the_gateway(self):
         with tempfile.TemporaryDirectory(prefix="relrt-") as directory:
             make_runtime(directory)
@@ -571,6 +588,9 @@ class PortableZipTests(unittest.TestCase):
             # name it instead of leaving it implicit.
             self.assertEqual(manifest["runtime"]["prefix"], "python/")
             self.assertEqual(manifest["runtime"]["python"], portable_runtime.RUNTIME_VERSION)
+            self.assertEqual(manifest["runtime"]["arch"], "amd64")
+            self.assertEqual(manifest["runtime"]["source"], portable_runtime.RUNTIME_URL)
+            self.assertEqual(manifest["runtime"]["sha256"], portable_runtime.RUNTIME_SHA256)
             self.assertGreater(manifest["runtime"]["files"], 0)
             # #573: an image / rootfs deployment only owns the app layer; the
             # launchers and the bundled pricing snapshot are portable-only.
@@ -583,6 +603,20 @@ class PortableZipTests(unittest.TestCase):
             self.assertNotIn("pricing/pricing.json", app)
             self.assertNotIn("start-wb-proxy.bat", app)
             self.assertTrue(set(app) <= set(files))
+
+    def test_arm64_archive_records_the_selected_runtime(self):
+        with tempfile.TemporaryDirectory(prefix="relzip-arm64-") as directory:
+            runtime = make_runtime(os.path.join(directory, "python"), arch="arm64")
+            path, _ = tools.build_portable(
+                self.VERSION, self.TAG, os.path.join(directory, "arm64.zip"),
+                source=ROOT, runtime_dir=runtime, runtime_arch="arm64")
+            with zipfile.ZipFile(path) as zf:
+                manifest = json.loads(zf.read(tools.MANIFEST_NAME).decode("utf-8"))
+            self.assertEqual(manifest["runtime"]["arch"], "arm64")
+            self.assertEqual(manifest["runtime"]["source"],
+                             portable_runtime.runtime_spec("arm64")["url"])
+            self.assertEqual(manifest["runtime"]["sha256"],
+                             portable_runtime.runtime_spec("arm64")["sha256"])
 
     def test_the_launchers_look_where_the_runtime_is(self):
         # The packaged path and the path the launcher probes have to agree, or
@@ -645,7 +679,7 @@ class PortableBridgeTests(unittest.TestCase):
             self.assertEqual(manifest["bridges"]["files"], list(tools.BRIDGE_FILES))
             self.assertEqual(
                 manifest["bridges"]["targets"],
-                ["windows-amd64", "darwin-amd64", "darwin-arm64",
+                ["windows-amd64", "windows-arm64", "darwin-amd64", "darwin-arm64",
                  "linux-amd64", "linux-arm64"])
             self.assertTrue(set(tools.BRIDGE_FILES).issubset(
                 manifest["profiles"]["app"]))
@@ -736,6 +770,8 @@ class ReleaseBodyTests(unittest.TestCase):
         body = tools.compose_body("", self.block)
         self.assertIn(tools.MARKER, body)
         for expected in ("## 下载说明", "workbuddy2api-hub-v1.6.17.zip",
+                         "workbuddy2api-hub-windows-arm64-v1.6.17.zip",
+                         "WorkBuddy2API-windows-arm64-v1.6.17.zip",
                          "workbuddy2api_1.6.17-1_all.ipk",
                          "workbuddy2api-1.6.17-r1.apk", "SHA256SUMS"):
             self.assertIn(expected, body)
@@ -790,7 +826,7 @@ class ReleaseBodyTests(unittest.TestCase):
 class MatrixLegsTests(unittest.TestCase):
     """The release gate names every leg instead of trusting a summary."""
 
-    def test_the_repository_matrix_is_the_expected_three(self):
+    def test_the_repository_matrix_is_the_expected_four(self):
         self.assertEqual(tuple(matrix_legs.legs()), EXPECTED_LEGS)
 
     def test_dropping_a_leg_narrows_what_the_gate_requires(self):
@@ -800,7 +836,8 @@ class MatrixLegsTests(unittest.TestCase):
         text = read(".github", "workflows", "tests.yml")
         without = text.replace('          - os: windows-latest\n            python: "3.12"\n', "")
         self.assertNotEqual(without, text, "tests.yml 里没有找到预期的 windows 腿")
-        self.assertEqual(tuple(matrix_legs.legs(without)), EXPECTED_LEGS[:2])
+        self.assertEqual(tuple(matrix_legs.legs(without)),
+                         EXPECTED_LEGS[:2] + EXPECTED_LEGS[3:])
 
     def test_an_unparseable_matrix_yields_nothing(self):
         # Empty means "the gate must refuse", never "no legs to check".
@@ -930,6 +967,24 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("/health", portable)
         self.assertIn("RUNTIME_SHA256", portable)
         self.assertIn("release-manifest.json", portable)
+
+    def test_windows_arm64_assets_are_built_and_booted_natively(self):
+        jobs = workflow_jobs(self.text)
+        portable = jobs["portable-windows-arm64"]
+        clean = jobs["windows-clean-arm64"]
+        for job in (portable, clean):
+            self.assertIn("runs-on: windows-11-arm", job)
+        self.assertIn("info --arch arm64", portable)
+        self.assertIn("prepare --arch arm64", portable)
+        self.assertIn("--runtime-arch arm64", portable)
+        self.assertIn("wb-tls-bridge-windows-arm64.exe", portable)
+        self.assertIn("wb-gateway-windows-arm64.exe", portable)
+        self.assertIn("--gateway-engine", portable)
+        self.assertIn("$settings.runtime.active_engine -ne 'go'", portable)
+        self.assertIn("--arch arm64", clean)
+        self.assertIn("release/check_windows_clean.py", clean)
+        for name in ("portable-windows-arm64-zip", "windows-clean-arm64-zip"):
+            self.assertIn(name, self.text)
 
     def test_bridge_binaries_are_cross_built_from_source_on_pinned_go(self):
         bridge = workflow_jobs(self.text)["tls-bridge"]
@@ -1107,12 +1162,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_packages_are_staged_flat_before_upload(self):
         # The rehearsal caught nested ipk/apk paths, so the OpenWrt job uploads
-        # one flat artifact. The bridge jobs add five more artifacts; the two
+        # one flat artifact. The bridge jobs add six more artifacts; the two
         # release consumers must name only the assets that belong in dist/.
         jobs = workflow_jobs(self.text)
         for name in ("draft-preview", "write-draft"):
             self.assertIn("name: portable-zip", jobs[name])
+            self.assertIn("name: portable-windows-arm64-zip", jobs[name])
             self.assertIn("name: windows-clean-zip", jobs[name])
+            self.assertIn("name: windows-clean-arm64-zip", jobs[name])
             self.assertIn("name: openwrt-packages", jobs[name])
             self.assertNotIn("pattern: tls-bridge", jobs[name])
         self.assertIn("cp wrt/ipk/*.ipk wrt/apk/*.apk dist/", self.text)

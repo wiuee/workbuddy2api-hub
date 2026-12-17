@@ -241,6 +241,9 @@ jobs:
           - goos: windows
             goarch: amd64
             ext: ".exe"
+          - goos: windows
+            goarch: arm64
+            ext: ".exe"
           - goos: darwin
             goarch: amd64
             ext: ""
@@ -357,6 +360,7 @@ jobs:
             --version "${{ needs.version.outputs.version }}" `
             --tag "$env:TAG" `
             --runtime python `
+            --runtime-arch amd64 `
             --gateway-dir bin `
             --bridge-dir bin `
             --out "dist/workbuddy2api-hub-v${{ needs.version.outputs.version }}.zip"
@@ -394,6 +398,7 @@ jobs:
           }
           $bridges = @(
             'bin\wb-tls-bridge-windows-amd64.exe',
+            'bin\wb-tls-bridge-windows-arm64.exe',
             'bin\wb-tls-bridge-darwin-amd64',
             'bin\wb-tls-bridge-darwin-arm64',
             'bin\wb-tls-bridge-linux-amd64',
@@ -405,6 +410,7 @@ jobs:
             if ((Get-Item $path).Length -le 0) { throw "bridge 为空：$name" }
           }
           $manifest = Get-Content (Join-Path $stage 'release-manifest.json') -Raw | ConvertFrom-Json
+          if ($manifest.runtime.arch -ne 'amd64') { throw "标准包运行时架构不是 amd64" }
           foreach ($name in $bridges) {
             $rel = $name.Replace('\', '/')
             if ($manifest.files -notcontains $rel) { throw "manifest 未管理 bridge：$rel" }
@@ -457,7 +463,148 @@ jobs:
           path: dist/workbuddy2api-hub-v${{ needs.version.outputs.version }}.zip
           if-no-files-found: error
 
-  # Same payload, separate Windows launcher. The updater still selects the standard ZIP by exact name.
+  # Native ARM64 gets its own archive because python/ cannot contain two PE
+  # architectures. Build and boot it on a native ARM64 runner, not under x64
+  # emulation: the smoke below exercises both the Python supervisor and Go.
+  portable-windows-arm64:
+    name: Windows ARM64 portable zip
+    needs: [version, gate, tls-bridge]
+    outputs:
+      sha256: ${{ steps.smoke.outputs.sha256 }}
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Read the pinned ARM64 runtime
+        shell: pwsh
+        run: |
+          python release/portable_runtime.py info --arch arm64 | Tee-Object -FilePath "$env:RUNNER_TEMP\runtime-arm64.env"
+          Get-Content "$env:RUNNER_TEMP\runtime-arm64.env" >> $env:GITHUB_ENV
+      - name: Fetch the ARM64 runtime (pinned, checksummed)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNTIME_ARCH -ne 'arm64') { throw "运行时目标不是 arm64" }
+          $cache = Join-Path $env:RUNNER_TEMP 'runtime-cache'
+          New-Item -ItemType Directory -Force -Path $cache | Out-Null
+          $out = Join-Path $cache $env:RUNTIME_ASSET
+          curl.exe -fsSL --retry 3 --retry-all-errors -o $out $env:RUNTIME_URL
+          if ($LASTEXITCODE -ne 0) { throw "ARM64 运行时下载失败" }
+          $got = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $env:RUNTIME_SHA256) {
+            throw "ARM64 运行时校验和不符：期望 $env:RUNTIME_SHA256，实际 $got"
+          }
+          "RUNTIME_TARBALL=$out" >> $env:GITHUB_ENV
+      - name: Trim the ARM64 runtime
+        shell: pwsh
+        run: python release/portable_runtime.py prepare --arch arm64 --tarball "$env:RUNTIME_TARBALL" --dest python
+      - name: Download every cross-built Go binary
+        uses: actions/download-artifact@v4
+        with:
+          pattern: tls-bridge-*
+          path: bin
+          merge-multiple: true
+      - name: Build the Windows ARM64 portable archive
+        shell: pwsh
+        run: |
+          python release/release_tools.py portable `
+            --version "${{ needs.version.outputs.version }}" `
+            --tag "$env:TAG" `
+            --runtime python `
+            --runtime-arch arm64 `
+            --gateway-dir bin `
+            --bridge-dir bin `
+            --out "dist/workbuddy2api-hub-windows-arm64-v${{ needs.version.outputs.version }}.zip"
+      - name: Boot native ARM64 Python and Go from the archive
+        id: smoke
+        shell: pwsh
+        env:
+          WB_PROXY_CATALOG_REMOTE: "off"
+          WB_USAGE_WARMUP: "0"
+          WB_TLS_FINGERPRINT: python
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Get-Item -LiteralPath "dist/workbuddy2api-hub-windows-arm64-v${{ needs.version.outputs.version }}.zip"
+          if ($zip.Length -lt 5MB) { throw "ARM64 便携包缺少运行时" }
+          $stage = Join-Path $env:RUNNER_TEMP 'smoke-arm64'
+          Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+          Expand-Archive -Path $zip.FullName -DestinationPath $stage -Force
+          $root = Join-Path $stage 'wb-proxy'
+          $py = Join-Path $root 'python\python.exe'
+          if (-not (Test-Path $py)) { throw "ARM64 包内没有 python\python.exe" }
+          if (-not (Test-Path (Join-Path $root 'python\pythonw.exe'))) {
+            throw "ARM64 包内没有 python\pythonw.exe"
+          }
+          $manifest = Get-Content (Join-Path $stage 'release-manifest.json') -Raw | ConvertFrom-Json
+          if ($manifest.runtime.arch -ne 'arm64') { throw "清单没有标记 ARM64 运行时" }
+          $native = @(
+            'bin/wb-tls-bridge-windows-arm64.exe',
+            'bin/wb-gateway-windows-arm64.exe'
+          )
+          foreach ($name in $native) {
+            if (-not (Test-Path (Join-Path $root $name))) { throw "ARM64 包内缺少 $name" }
+            if ($manifest.files -notcontains $name) { throw "manifest 未管理 $name" }
+          }
+          if ($manifest.bridges.files -notcontains 'bin/wb-tls-bridge-windows-arm64.exe') {
+            throw "bridge 元数据缺少 Windows ARM64"
+          }
+          & $py --version
+          if ($LASTEXITCODE -ne 0) { throw "ARM64 Python 运行时无法执行" }
+          & $py -c "import sys; print(sys.version); assert 'ARM64' in sys.version"
+          if ($LASTEXITCODE -ne 0) { throw "包内 Python 不是原生 ARM64" }
+          & (Join-Path $root 'bin\wb-tls-bridge-windows-arm64.exe') --help
+          if ($LASTEXITCODE -ne 0) { throw "Windows ARM64 Go/uTLS bridge 无法执行" }
+
+          $outLog = Join-Path $env:RUNNER_TEMP 'smoke-arm64-out.log'
+          $errLog = Join-Path $env:RUNNER_TEMP 'smoke-arm64-err.log'
+          $proc = Start-Process -FilePath $py `
+            -ArgumentList 'wb_proxy.py', '--host', '127.0.0.1', '--port', '8799', '--gateway-engine', 'go' `
+            -WorkingDirectory $root -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 90; $i++) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $r = Invoke-WebRequest 'http://127.0.0.1:8799/health' -UseBasicParsing -TimeoutSec 3
+                $health = $r.Content | ConvertFrom-Json
+                if ($r.StatusCode -eq 200 -and $health.ok -eq $true) {
+                  $ok = $true
+                  break
+                }
+              } catch { }
+            }
+            if (-not $ok) {
+              Write-Host "--- stdout ---"; Get-Content $outLog -ErrorAction SilentlyContinue
+              Write-Host "--- stderr ---"; Get-Content $errLog -ErrorAction SilentlyContinue
+              throw "ARM64 包未能以原生 Python + Go 内核启动"
+            }
+            $panel = Invoke-WebRequest 'http://127.0.0.1:8799/' -UseBasicParsing -TimeoutSec 5
+            if ($panel.StatusCode -ne 200 -or $panel.Content -notmatch '<html') { throw "ARM64 面板加载失败" }
+            $login = Invoke-RestMethod 'http://127.0.0.1:8799/panel/login' -Method Post -ContentType 'application/json' -Body '{"password":"admin"}' -TimeoutSec 5
+            if (-not $login.token) { throw "ARM64 面板登录失败" }
+            $headers = @{ 'X-Panel-Token' = $login.token; 'Origin' = 'http://127.0.0.1:8799' }
+            $settings = Invoke-RestMethod 'http://127.0.0.1:8799/settings/gateway' -Headers $headers -TimeoutSec 5
+            if ($settings.runtime.active_engine -ne 'go') { throw "ARM64 当前内核不是 Go" }
+            Write-Host "native windows/arm64 package: health=ok panel=200 login=ok engine=go"
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
+          "sha256=$((Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
+      - name: Keep the ARM64 archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-windows-arm64-zip
+          path: dist/workbuddy2api-hub-windows-arm64-v${{ needs.version.outputs.version }}.zip
+          if-no-files-found: error
+
+  # Same payload, separate Windows launcher. Each architecture keeps its own
+  # portable asset so in-app updates never replace native ARM64 with x64.
   windows-clean:
     name: Windows x64 clean zip
     needs: [version, portable]
@@ -499,6 +646,49 @@ jobs:
         with:
           name: windows-clean-zip
           path: windows-clean/WorkBuddy2API-windows-x64-v${{ needs.version.outputs.version }}.zip
+          if-no-files-found: error
+
+  windows-clean-arm64:
+    name: Windows ARM64 clean zip
+    needs: [version, portable-windows-arm64]
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+      VERSION: ${{ needs.version.outputs.version }}
+      PORTABLE_SHA256: ${{ needs['portable-windows-arm64'].outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.0"
+          cache-dependency-path: gateway/go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable-windows-arm64-zip
+          path: standard-arm64
+      - name: Build and verify the native ARM64 launcher bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = "standard-arm64/workbuddy2api-hub-windows-arm64-v$env:VERSION.zip"
+          $clean = "windows-clean-arm64/WorkBuddy2API-windows-arm64-v$env:VERSION.zip"
+          python -X utf8 release/windows_clean.py $source --sha256 $env:PORTABLE_SHA256 --arch arm64 --out $clean
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -X utf8 release/check_windows_clean.py $source $clean
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-clean-arm64-zip
+          path: windows-clean-arm64/WorkBuddy2API-windows-arm64-v${{ needs.version.outputs.version }}.zip
           if-no-files-found: error
 
   # ---- 5. OpenWrt .ipk + .apk ---------------------------------------------
@@ -620,7 +810,7 @@ jobs:
   # produces goes into an artifact for the writer below, or to the log.
   draft-preview:
     name: draft preview
-    needs: [version, gate, portable, windows-clean, openwrt]
+    needs: [version, gate, portable, portable-windows-arm64, windows-clean, windows-clean-arm64, openwrt]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -632,7 +822,15 @@ jobs:
           path: dist
       - uses: actions/download-artifact@v4
         with:
+          name: portable-windows-arm64-zip
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
           name: windows-clean-zip
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-clean-arm64-zip
           path: dist
       - uses: actions/download-artifact@v4
         with:
@@ -681,7 +879,7 @@ jobs:
           set -euo pipefail
           echo "手动运行到此为止：不会创建或改动任何 release。推送 $TAG 时会执行："
           echo "  1) 校验 tag / 源码 / wrt Makefile 三处版本一致"
-          echo "  2) 等目标提交上的完整矩阵（Ubuntu 3.9 + Ubuntu 3.12 + Windows 3.12）全绿"
+          echo "  2) 等目标提交上的完整矩阵（Ubuntu 3.9 + Ubuntu 3.12 + Windows 3.12 x64 / ARM64 + Go ARM64）全绿"
           echo "  3) 创建或更新 Draft Release（--draft，永不 publish）并上传 dist/ 下的资产"
       - uses: actions/upload-artifact@v4
         with:
@@ -711,7 +909,15 @@ jobs:
           path: dist
       - uses: actions/download-artifact@v4
         with:
+          name: portable-windows-arm64-zip
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
           name: windows-clean-zip
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-clean-arm64-zip
           path: dist
       - uses: actions/download-artifact@v4
         with:
@@ -773,7 +979,9 @@ jobs:
           [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = "true" ] \
             || { echo "::error::$TAG 不是 draft，立即停止"; exit 1; }
           for want in WorkBuddy2API-windows-x64-v${{ needs.version.outputs.version }}.zip \
+                      WorkBuddy2API-windows-arm64-v${{ needs.version.outputs.version }}.zip \
                       workbuddy2api-hub-v${{ needs.version.outputs.version }}.zip \
+                      workbuddy2api-hub-windows-arm64-v${{ needs.version.outputs.version }}.zip \
                       workbuddy2api_${{ needs.version.outputs.version }}-${{ needs.version.outputs.release }}_all.ipk \
                       workbuddy2api-${{ needs.version.outputs.version }}-r${{ needs.version.outputs.release }}.apk \
                       SHA256SUMS; do

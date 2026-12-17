@@ -82,7 +82,7 @@ python -X utf8 tests/run_all.py realm
 
 ## 3. CI 与合并
 
-- **三条腿全绿才算过**：`ubuntu 3.9`、`ubuntu 3.12`、`windows 3.12`（`tag matches source version` 只在打标签时跑，PR 上 skipped 属正常）。
+- **完整矩阵全绿才算过**：Python 覆盖 `ubuntu 3.9`、`ubuntu 3.12`、`windows-latest 3.12`（x64）与 `windows-11-arm 3.12`（ARM64）；另有 `Go / windows-11-arm` 原生 Go 网关、整理版启动器与 TLS 桥测试。`tag matches source version` 只在打标签时跑，PR 上 skipped 属正常。
 - **冲突怎么解**：在分支上解，**两边都留**（不要「取一侧」）；解完 push 回分支让 CI 重跑。**不要**在本地把冲突解掉后直接 push main——PR 触发的 CI 看不到那条路。
 - **回滚检查（revert guard）**：核对 GitHub 预计算的合并结果——base 自 merge-base 以来新增的代码行不许消失（本 PR 自己删的除外）。红了：
   1. 推荐：把分支 rebase 到最新 main，检查自动转绿；

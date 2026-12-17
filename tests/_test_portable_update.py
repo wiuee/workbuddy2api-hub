@@ -30,7 +30,7 @@ def read(path):
         return fh.read()
 
 
-def make_zip(path, version, files, profiles=None):
+def make_zip(path, version, files, profiles=None, runtime_arch=None):
     manifest = {
         "schema": 1,
         "version": version,
@@ -40,6 +40,8 @@ def make_zip(path, version, files, profiles=None):
     }
     if profiles is not None:
         manifest["profiles"] = profiles
+    if runtime_arch is not None:
+        manifest["runtime"] = {"arch": runtime_arch}
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("release-manifest.json",
                     json.dumps(manifest, ensure_ascii=False))
@@ -112,6 +114,18 @@ class ChecksumTests(unittest.TestCase):
         self.assertEqual(name, "workbuddy2api-hub-v2.0.0.zip")
         self.assertEqual(zip_url, "https://github.com/o/r/releases/download/v2.0.0/" + name)
         self.assertEqual(sha_url, "https://github.com/o/r/releases/download/v2.0.0/SHA256SUMS")
+
+    def test_arm64_asset_urls_and_legacy_manifest_default(self):
+        zip_url, _sha_url, name = U.asset_urls(
+            "o/r", "v2.0.0", "2.0.0", arch="arm64")
+        self.assertEqual(name, "workbuddy2api-hub-windows-arm64-v2.0.0.zip")
+        self.assertTrue(zip_url.endswith("/" + name))
+        self.assertEqual(U.manifest_runtime_arch({}), "amd64")
+        self.assertEqual(U.manifest_runtime_arch({"runtime": {"arch": "arm64"}}), "arm64")
+        with self.assertRaises(U.UpdateError):
+            U.asset_urls("o/r", "v2.0.0", "2.0.0", arch="x86")
+        with self.assertRaises(U.UpdateError):
+            U.manifest_runtime_arch({"runtime": {"arch": "x86"}})
 
 
 class ExtractTests(unittest.TestCase):
@@ -277,7 +291,7 @@ class ApplyTests(unittest.TestCase):
                 fh.write("%s  new.zip\n" % sha)
             status_file = os.path.join(root, "updates", "status.json")
 
-            def fake_urls(repo, tag, version):
+            def fake_urls(repo, tag, version, arch="amd64"):
                 return ("file:///" + zip_path.replace(os.sep, "/"),
                         "file:///" + sha_path.replace(os.sep, "/"),
                         "new.zip")
@@ -311,6 +325,39 @@ class ApplyTests(unittest.TestCase):
             self.assertEqual(code, 1)
             with open(status_file, encoding="utf-8") as fh:
                 self.assertEqual(json.load(fh)["state"], "rolled_back")
+            self.assertIn("1.0.0", read(os.path.join(root, "wb_proxy.py")))
+
+    def test_arm64_update_selects_native_asset_and_rejects_x64_payload(self):
+        with tempfile.TemporaryDirectory() as d:
+            package, root = self._layout(d)
+            manifest_path = os.path.join(package, "release-manifest.json")
+            with open(manifest_path, encoding="utf-8") as fh:
+                installed = json.load(fh)
+            installed["runtime"] = {"arch": "arm64"}
+            with open(manifest_path, "w", encoding="utf-8") as fh:
+                json.dump(installed, fh)
+
+            zip_path = os.path.join(d, "new.zip")
+            make_zip(zip_path, "2.0.0", new_files("2.0.0"), runtime_arch="amd64")
+            with open(zip_path, "rb") as fh:
+                sha = hashlib.sha256(fh.read()).hexdigest()
+            sha_path = os.path.join(d, "SHA256SUMS")
+            with open(sha_path, "w", encoding="utf-8") as fh:
+                fh.write("%s  new.zip\n" % sha)
+            selected = []
+
+            def fake_urls(repo, tag, version, arch="amd64"):
+                selected.append(arch)
+                return ("file:///" + zip_path.replace(os.sep, "/"),
+                        "file:///" + sha_path.replace(os.sep, "/"), "new.zip")
+
+            with mock.patch.object(U, "asset_urls", fake_urls), \
+                    mock.patch.object(U, "status_path",
+                                      lambda: os.path.join(root, "updates", "status.json")):
+                code = U.run_update(root, package, "v2.0.0", "2.0.0",
+                                    8788, False, 1234, "o/r")
+            self.assertEqual(code, 1)
+            self.assertEqual(selected, ["arm64"])
             self.assertIn("1.0.0", read(os.path.join(root, "wb_proxy.py")))
 
 
@@ -420,7 +467,7 @@ class ProfileTests(unittest.TestCase):
                 fh.write("%s  new.zip\n" % sha)
             status_file = os.path.join(root, "updates", "status.json")
 
-            def fake_urls(repo, tag, version):
+            def fake_urls(repo, tag, version, arch="amd64"):
                 return ("file:///" + zip_path.replace(os.sep, "/"),
                         "file:///" + sha_path.replace(os.sep, "/"),
                         "new.zip")

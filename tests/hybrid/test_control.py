@@ -112,6 +112,7 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(supervisor.resolve_native_routes(args, d), ["chat", "messages"])
             os.mkdir(os.path.join(d, "bin"))
             for system, machine, name in (("Windows", "AMD64", "windows-amd64.exe"),
+                                          ("Windows", "ARM64", "windows-arm64.exe"),
                                           ("Linux", "aarch64", "linux-arm64"),
                                           ("Darwin", "x86_64", "darwin-amd64")):
                 path = os.path.join(d, "bin", "wb-gateway-" + name)

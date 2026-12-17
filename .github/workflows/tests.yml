@@ -46,6 +46,10 @@ jobs:
             python: "3.12"
           - os: windows-latest
             python: "3.12"
+          # Native Windows ARM64: exercise the pure-stdlib Python application
+          # on the same architecture as the new portable release.
+          - os: windows-11-arm
+            python: "3.12"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -78,6 +82,36 @@ jobs:
           name: suite-logs-${{ matrix.os }}-${{ matrix.python }}
           path: suite-logs
           if-no-files-found: ignore
+
+  go-windows-arm64:
+    name: Go / windows-11-arm
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "0"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.0"
+          cache-dependency-path: |
+            gateway/go.sum
+            tools/wb-tls-bridge/go.sum
+      - name: Assert the native ARM64 toolchain
+        shell: pwsh
+        run: |
+          go version
+          if ((go env GOOS) -ne "windows" -or (go env GOARCH) -ne "arm64") {
+            throw "expected native windows/arm64"
+          }
+          if ((go env GOVERSION) -ne "go1.24.0") { throw "unexpected Go toolchain" }
+      - name: Test the Go gateway and portable launcher
+        working-directory: gateway
+        run: go test -count=1 ./...
+      - name: Test the Go/uTLS bridge
+        working-directory: tools/wb-tls-bridge
+        run: go test -count=1 ./...
 
   # Release discipline: a v* tag must match the version baked into
   # backend/wb_proxy.py, and the two source version strings must agree with each

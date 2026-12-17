@@ -31,7 +31,7 @@ This project is for protocol research and personal use only. Use the official cl
 ## Key Features
 
 - **Standard API Compatibility**: Exposes WorkBuddy (International and China editions), Huawei Cloud CodeArts, and SenseTime Raccoon as OpenAI-compatible endpoints (Chat Completions and Responses), so they work directly with Codex, Claude Code, NextChat, and other clients.
-- **Ready to Run Anywhere**: Includes a portable Windows build with a bundled minimal Python runtime, one-line Docker deployment, NAS setups (Synology / fnOS), and OpenWrt router packages (`.ipk` / `.apk`).
+- **Ready to Run Anywhere**: Includes native Windows x64 and ARM64 portable builds with matching minimal CPython and Go components, one-line Docker deployment, NAS setups (Synology / fnOS), and OpenWrt router packages (`.ipk` / `.apk`).
 - **Multi-Account Pool & Egress Isolation**: Import accounts via browser OAuth, bind each account to its own HTTP/SOCKS5 proxy slot, isolate device fingerprints, and rotate quotas with automatic failover.
 - **Automated Perks & Check-ins**: Runs CN growth tasks, Starbucks / Journalists' Day promo events, mini-program tasks, gas station check-ins, and Cat Travel, plus International daily active sessions, International daily check-in (on by default, configurable on the Tasks page, preserves opt-outs on upgrade) and CodeArts / Raccoon auto check-ins. Tasks that require real human interaction (mobile app chats, WeChat official account follows, charity donations) only show a reminder and are never faked.
 - **Web Dashboard**: Built-in UI for live request logs, token and credit tracking, per-key permission controls (model and account allowlists), and quota guardrails.
@@ -60,7 +60,7 @@ If you need the older Python application, try [**v2.6.1**](https://github.com/ni
 
 ### 1.1 Run Locally
 
-- **Windows**: Double-click `start-wb-proxy.bat` (runs silently in the background with a separate log window), or `start-wb-proxy-visible.bat` for a foreground console window.
+- **Windows**: Double-click `start-wb-proxy.bat` (runs silently in the background with a separate log window), or `start-wb-proxy-visible.bat` for a foreground console window. The release page offers separate native x64 and ARM64 packages. On an ARM64 device, choose a portable or clean archive with `windows-arm64` in its name; it bundles native CPython 3.12, the Go gateway and Go/uTLS bridge, plus `WorkBuddy2API.exe` in the clean package. In-app updates retain the installed architecture.
 - **macOS / Linux**: Double-click `start-wb-proxy.command` or run `./start-wb-proxy.sh [port]` in a terminal (defaults to port `8788`, requires Python 3.9+).
 - **LAN Sharing Mode**: Run `start-wb-proxy-lan.bat` (Windows) or `./start-wb-proxy-lan.sh` (macOS/Linux). On first start, it generates a strong API key and prints it to the console.
 - Once running, open:
@@ -118,7 +118,7 @@ This direct entry point skips the upgrade wizard. It checks `--gateway-engine`, 
 
 - Root launch scripts stay in place. Python modules live in `backend/`, including `backend/wb_webgateway/`. The dashboard is at `frontend/dashboard.html`, web assets are in `frontend/web/`, and the Go module is in `gateway/`.
 - Fresh source installs use `data/accounts/` and `data/usage/`. Existing root-level `accounts/` and `usage/` are detected automatically. Leave existing data in place. If both the root and `data/` contain live data, startup stops. Back up both sets, verify their contents and keep one active set.
-- Standard release archives, Docker images and OpenWrt packages keep their flat layout. Keep existing volume mounts. The separate Windows x64 ZIP includes WorkBuddy2API.exe, data/ and internal/. Back up your installation before copying your data into the new folder.
+- Standard release archives, Docker images and OpenWrt packages keep their flat layout. Keep existing volume mounts. The separate Windows x64 and ARM64 clean ZIPs include WorkBuddy2API.exe, data/ and internal/. Back up your installation before copying your data into the new folder.
 
 ### 1.4 Outbound TLS Bridge (Default: `auto`)
 
@@ -284,14 +284,18 @@ python -X utf8 tests/run_all.py            # Run all suites
 python -X utf8 tests/run_all.py realm      # Run suites matching "realm"
 ```
 
-- **383 test suites**: 289 Python + 94 JS (`node` must be on `PATH` for JS suites; otherwise they are skipped with a notice).
+- **386 test suites**: 291 Python + 95 JS (`node` must be on `PATH` for JS suites; otherwise they are skipped with a notice).
 - `tests/_mobile_check.py` is a standalone Playwright mobile/desktop layout checker (requires Playwright installed separately) and is not part of `run_all.py`.
 - `tests/_visual_recent.py` is another manual visual check: it spins up a 1480px-wide synthetic "Recent Requests" fixture, verifies failure badge popovers and filter dropdown queries against `/usage/recent`, and saves screenshots to `wb-visual-recent/` in the system temp directory.
-- CI (`.github/workflows/tests.yml`) runs the same command on Ubuntu (Python 3.9 & 3.12) and Windows (Python 3.12). Pushing a `v*` tag also asserts `tag == source version` (exempt for `-ci` dry-run tags).
+- CI (`.github/workflows/tests.yml`) runs the same command on Ubuntu (Python 3.9 & 3.12) and native Windows x64 / ARM64 (Python 3.12), with a separate native Windows ARM64 Go test job. Pushing a `v*` tag also asserts `tag == source version` (exempt for `-ci` dry-run tags).
 
 ---
 
 ## 7. Changelog
+
+### Unreleased
+
+- Added native Windows ARM64 support with dedicated CPython 3.12 ARM64 portable and clean packages, matching Go gateway and Go/uTLS bridge binaries, native ARM64 Python / Go CI, and architecture-preserving in-app updates.
 
 See [**docs/CHANGELOG.md**](https://github.com/niyouqianma/workbuddy2api-hub/blob/main/docs/CHANGELOG.md) for this release and the full version history.
 
